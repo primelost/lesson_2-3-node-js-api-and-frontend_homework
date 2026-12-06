@@ -1,6 +1,6 @@
 import './style.css'
-import type { Snapshot } from '../shared/loan.ts'
-import { getSnapshot } from './api.ts'
+import type { Loan, Snapshot } from '../shared/loan.ts'
+import { getSnapshot, issue, takeBack } from './api.ts'
 import { renderLedger } from './ledger.ts'
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
@@ -42,25 +42,42 @@ function show(text: string, error = false) {
   message.textContent = text
   message.classList.toggle('error', error)
 }
+
+function updateNote() {
+  note.textContent = snapshot?.loans.length ? '' : snapshot ? 'Журнал пуст.' : 'Данные ещё не получены.'
+}
+
+function replaceLoan(updated: Loan) {
+  if (!snapshot) return
+  snapshot = {
+    ...snapshot,
+    loans: snapshot.loans.map(loan => loan.id === updated.id ? updated : loan),
+  }
+}
+
 function render() {
   fields.disabled = busy || snapshot === null
   reload.disabled = busy
   document.querySelector('#stock')!.textContent = snapshot ? String(snapshot.stock) : '—'
   renderLedger(ledger, snapshot?.loans ?? [], busy, id => { if (!busy) void submitReturn(id) })
-  // А3: два показателя ещё не связаны с журналом. Правило расчёта — в условии.
-  document.querySelector('#issued')!.textContent = '—'
-  document.querySelector('#available')!.textContent = '—'
+  const issued = snapshot?.loans.reduce(
+    (total, loan) => total + (loan.status === 'active' ? loan.quantity : 0),
+    0,
+  )
+  document.querySelector('#issued')!.textContent = issued === undefined ? '—' : String(issued)
+  document.querySelector('#available')!.textContent = snapshot
+    ? String(snapshot.stock - (issued ?? 0))
+    : '—'
 }
 function setBusy(value: boolean) { busy = value; render() }
 
-// Готовая загрузка: при отказе оставляет последнее полученное состояние.
 async function load() {
   if (busy) return
   setBusy(true)
   show('Загрузка…')
   try {
     snapshot = await getSnapshot()
-    note.textContent = snapshot.loans.length ? '' : 'Журнал пуст.'
+    updateNote()
     show('Журнал загружен.')
   } catch (error) {
     show(error instanceof Error ? error.message : 'Не удалось загрузить журнал.', true)
@@ -74,12 +91,36 @@ form.addEventListener('submit', event => {
 })
 reload.addEventListener('click', () => { void load() })
 
-// А3–А4: обработчики выдачи и возврата пока не подключены к API.
 async function submitIssue() {
-  show('Выдача ещё не подключена. Условия работы описаны в задании.', true)
+  if (busy || !snapshot) return
+  const data = new FormData(form)
+  const borrower = String(data.get('borrower') ?? '')
+  const quantity = Number(data.get('quantity'))
+  setBusy(true)
+  show('Выдаём микрофоны…')
+  try {
+    const created = await issue({ borrower, quantity })
+    snapshot = { ...snapshot, loans: [...snapshot.loans, created] }
+    form.reset()
+    const quantityInput = form.elements.namedItem('quantity')
+    if (quantityInput instanceof HTMLInputElement) quantityInput.value = '1'
+    updateNote()
+    show('Выдача оформлена.')
+  } catch (error) {
+    show(error instanceof Error ? error.message : 'Не удалось оформить выдачу.', true)
+  } finally { setBusy(false) }
 }
-async function submitReturn(_id: string) {
-  show('Возврат ещё не подключён. Условия работы описаны в задании.', true)
+async function submitReturn(id: string) {
+  if (busy || !snapshot) return
+  setBusy(true)
+  show('Принимаем возврат…')
+  try {
+    replaceLoan(await takeBack(id))
+    updateNote()
+    show('Возврат принят.')
+  } catch (error) {
+    show(error instanceof Error ? error.message : 'Не удалось принять возврат.', true)
+  } finally { setBusy(false) }
 }
 void load()
 
